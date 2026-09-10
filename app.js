@@ -260,8 +260,26 @@ function formatGvizDate(value) {
   return `${year}-${String(zeroBasedMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+function normalizeDateValue(value) {
+  const raw = String(value || "").trim();
+  if (!raw) {
+    return "";
+  }
+
+  if (raw.startsWith("Date(")) {
+    return formatGvizDate(raw);
+  }
+
+  const match = raw.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})/);
+  if (!match) {
+    return raw;
+  }
+
+  return `${match[1]}-${String(match[2]).padStart(2, "0")}-${String(match[3]).padStart(2, "0")}`;
+}
+
 function normalizeSheetRow(row, sheetName, index) {
-  const date = String(row["날짜"] || "").trim();
+  const date = normalizeDateValue(row["날짜"]);
   const movement = row["종목"] || sheetName;
   const weight = toNumber(row["중량(kg)"]);
   const reps = toNumber(row["반복수"]);
@@ -292,7 +310,7 @@ async function addStrengthRecord(event) {
   const weight = toNumber($("#strengthWeight").value);
   const reps = toNumber($("#strengthReps").value);
   const record = {
-    date: $("#strengthDate").value,
+    date: $("#strengthDate").value || getLocalDateValue(),
     movement: $("#strengthMovement").value,
     weight,
     reps,
@@ -331,8 +349,15 @@ async function addStrengthRecord(event) {
 }
 
 async function submitStrengthRecord(record) {
+  const date = record.date || getLocalDateValue();
   const body = new URLSearchParams();
-  Object.entries(record).forEach(([key, value]) => {
+  const payload = {
+    ...record,
+    date: toSheetDateValue(date),
+    날짜: date,
+  };
+
+  Object.entries(payload).forEach(([key, value]) => {
     if (value !== undefined && value !== null) {
       body.append(key, String(value));
     }
@@ -343,6 +368,15 @@ async function submitStrengthRecord(record) {
     mode: "no-cors",
     body,
   });
+}
+
+function toSheetDateValue(value) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) {
+    return value || getLocalDateValue();
+  }
+
+  return `${match[1]}/${match[2]}/${match[3]}`;
 }
 
 function wait(ms) {
