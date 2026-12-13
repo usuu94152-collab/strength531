@@ -9,7 +9,6 @@ const VIEW_META = {
   input: { eyebrow: "새 기록 · NEW ENTRY", title: "기록 추가" },
   convert: { eyebrow: "환산 · KG ↔ LB", title: "단위 환산" },
 };
-const KG_TO_LB = 0.45359237;
 const CONVERT_KG_PRESETS = [20, 40, 60, 80, 100, 120, 140, 160];
 const CONVERT_LB_PRESETS = [45, 95, 135, 185, 225, 315, 405, 495];
 const TOP_SET_PERCENTAGES = [85, 90, 95];
@@ -18,7 +17,18 @@ const FSL_RULES = {
   90: "65-70% x 5x10",
   95: "60-65% x 5x8-10",
 };
+const LB_IN_KG = 0.45359237;
 const TM_STORAGE_KEY = "strength-log-tm-overrides";
+const PLATE_STORAGE_KEY = "strength-log-plate-calc";
+const PLATE_BARS = [
+  { id: "20kg", label: "20kg", value: 20, unit: "kg" },
+  { id: "15kg", label: "15kg", value: 15, unit: "kg" },
+  { id: "45lb", label: "45lb", value: 45, unit: "lb" },
+  { id: "35lb", label: "35lb", value: 35, unit: "lb" },
+  { id: "none", label: "없음", value: 0, unit: "kg" },
+];
+const KG_PLATES = [25, 20, 15, 10, 5, 2.5, 1.25];
+const LB_PLATES = [45, 35, 25, 10, 5, 2.5];
 const UNDATED_SORT_KEY = "9999-12-31";
 const WAVE_PLAN = {
   1: { early: 85, late: 90 },
@@ -33,6 +43,9 @@ const state = {
   sheetRecords: [],
   lastSync: null,
   tmOverrides: loadTmOverrides(),
+  plateCalc: loadPlateCalc(),
+  tmDrafts: {},
+  refreshSeq: 0,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -50,6 +63,7 @@ document.addEventListener("DOMContentLoaded", () => {
   applyInitialFilters();
   updateSearchStep();
   renderConvertPresets();
+  renderPlateCalc();
   refreshSheetData();
   render();
 });
@@ -71,6 +85,7 @@ function bindEvents() {
 
   $("#convertKg").addEventListener("input", () => syncConvert("kg"));
   $("#convertLb").addEventListener("input", () => syncConvert("lb"));
+  bindPlateCalcEvents();
 
   $$("[data-view-tab]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -168,6 +183,7 @@ function getLocalDateValue() {
 }
 
 async function refreshSheetData() {
+  const seq = ++state.refreshSeq;
   $("#syncStatus").textContent = "시트 데이터를 불러오는 중입니다.";
   $("#syncStatus").classList.remove("error-text");
 
@@ -181,12 +197,20 @@ async function refreshSheetData() {
       }),
     );
 
+    if (seq !== state.refreshSeq) {
+      return false;
+    }
     state.sheetRecords = results.flat();
     state.lastSync = new Date();
     render();
+    return true;
   } catch (error) {
+    if (seq !== state.refreshSeq) {
+      return false;
+    }
     $("#syncStatus").textContent = `시트 동기화 실패: ${error.message}`;
     $("#syncStatus").classList.add("error-text");
+    return false;
   }
 }
 
@@ -241,13 +265,14 @@ function normalizeGvizCell(cell) {
   if (!cell) {
     return "";
   }
-  if (cell.f) {
-    return cell.f;
-  }
+  // 표시 형식(cell.f)은 시트 로캘/서식에 따라 "2026. 12. 13", "145.0 kg"처럼 바뀌므로 원본 값을 우선 사용
   if (typeof cell.v === "string" && cell.v.startsWith("Date(")) {
     return formatGvizDate(cell.v);
   }
-  return cell.v ?? "";
+  if (cell.v !== null && cell.v !== undefined && cell.v !== "") {
+    return cell.v;
+  }
+  return cell.f ?? "";
 }
 
 function formatGvizDate(value) {
@@ -270,9 +295,10 @@ function normalizeDateValue(value) {
     return formatGvizDate(raw);
   }
 
-  const match = raw.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})/);
+  const match = raw.match(/^(\d{4})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{1,2})/);
   if (!match) {
-    return raw;
+    // 해석할 수 없는 날짜는 "날짜 없음"으로 취급해 정렬·사이클 계산이 깨지지 않게 함
+    return "";
   }
 
   return `${match[1]}-${String(match[2]).padStart(2, "0")}-${String(match[3]).padStart(2, "0")}`;
@@ -315,7 +341,7 @@ async function addStrengthRecord(event) {
     weight,
     reps,
     e1rm: estimateE1rm(weight, reps),
-    tm: toNumber($("#strengthTm").value),
+    tm: $("#strengthTm").value.trim() === "" ? "" : toNumber($("#strengthTm").value),
     note: $("#strengthNote").value.trim(),
     source: "app",
   };
@@ -324,6 +350,8 @@ async function addStrengthRecord(event) {
   submitButton.textContent = "전송 중";
   $("#syncStatus").textContent = "구글 시트에 기록하는 중입니다.";
   $("#syncStatus").classList.remove("error-text");
+
+  const matchesBefore = countMatchingRecords(record);
 
   try {
     await submitStrengthRecord(record);
@@ -338,7 +366,12 @@ async function addStrengthRecord(event) {
     setActiveView("search");
     $("#syncStatus").textContent = "기록했습니다. 시트를 다시 불러오는 중입니다.";
     await wait(1800);
-    await refreshSheetData();
+    const refreshed = await refreshSheetData();
+    if (refreshed && countMatchingRecords(record) <= matchesBefore) {
+      // no-cors 요청은 응답을 읽을 수 없으므로, 시트에 실제로 들어왔는지 다시 불러와 확인
+      $("#syncStatus").textContent = "시트에서 방금 기록을 찾지 못했습니다. 잠시 후 새로고침해 확인해 주세요.";
+      $("#syncStatus").classList.add("error-text");
+    }
   } catch (error) {
     $("#syncStatus").textContent = `시트 기록 실패: ${error.message}`;
     $("#syncStatus").classList.add("error-text");
@@ -346,6 +379,16 @@ async function addStrengthRecord(event) {
     submitButton.disabled = false;
     submitButton.textContent = "기록 추가";
   }
+}
+
+function countMatchingRecords(record) {
+  return state.sheetRecords.filter(
+    (item) =>
+      item.movement === record.movement &&
+      Math.abs(item.weight - record.weight) < 0.05 &&
+      item.reps === record.reps &&
+      item.date === record.date,
+  ).length;
 }
 
 async function submitStrengthRecord(record) {
@@ -389,7 +432,6 @@ function render() {
   const searchedRecords = getSearchResults(selectedRecords);
 
   renderSummary(records);
-  renderCycleBanner(records);
   renderCycleWeights(records);
   renderStatus();
   renderSearchSummary(selectedRecords, searchedRecords);
@@ -435,7 +477,7 @@ function getSearchResults(records) {
 }
 
 function getAutoTolerance() {
-  return state.selectedLift === "Bench Press" ? 2.5 : 5;
+  return getPlateStep(state.selectedLift);
 }
 
 function renderSummary(records) {
@@ -445,12 +487,6 @@ function renderSummary(records) {
   renderBestLift("squat", bestByLift.Squat, firstByLift.Squat);
   renderBestLift("bench", bestByLift["Bench Press"], firstByLift["Bench Press"]);
   renderBestLift("deadlift", bestByLift.Deadlift, firstByLift.Deadlift);
-
-  const latest = records[0];
-  setText(
-    "#latestRecord",
-    latest ? `${formatShortDate(latest.date)} ${shortMovement(latest.movement)}` : "-",
-  );
 }
 
 function renderBestLift(prefix, record, firstRecord) {
@@ -480,20 +516,6 @@ function getFirstRecord(records, lift) {
   return records
     .filter((record) => record.movement === lift && record.e1rm)
     .sort((a, b) => a.sortDate.localeCompare(b.sortDate))[0];
-}
-
-function renderCycleBanner(records) {
-  const { cycle, week } = computeCycle(records);
-  const cycleLabel = $("#cycleLabel");
-  if (cycleLabel) {
-    cycleLabel.textContent = `Cycle ${cycle} · Week ${week}`;
-  }
-  $$("[data-cycle-dot]").forEach((dot, index) => {
-    dot.classList.toggle("filled", index < week);
-  });
-  $$("[data-cycle-view-dot]").forEach((dot, index) => {
-    dot.classList.toggle("filled", index < week);
-  });
 }
 
 function computeCycle(records) {
@@ -534,14 +556,15 @@ function renderCycleWeights(records) {
   $("#cycleWeights").innerHTML = LIFT_SHEETS.map((lift) => {
     const tmRecord = latestTmByLift[lift];
     const overrideTm = state.tmOverrides[lift] || 0;
+    const draftTm = state.tmDrafts[lift];
     const tm = overrideTm || tmRecord?.tm || 0;
     const tmSource = overrideTm
       ? "앱에서 수정한 TM"
       : tmRecord
-        ? `${tmRecord.date ? formatDotDate(tmRecord.date) : "최근"} TM 기준`
+        ? `${tmRecord.date ? escapeHtml(formatDotDate(tmRecord.date)) : "최근"} TM 기준`
         : "TM 기록 없음";
     const percentages = TOP_SET_PERCENTAGES.map((item) => {
-      const weight = roundTrainingWeight(tm * (item / 100));
+      const weight = roundTrainingWeight(tm * (item / 100), lift);
       const isToday = item === percent;
       return `
         <button class="percent-chip ${isToday ? "active" : ""}" type="button" data-cycle-lift="${lift}" data-cycle-weight="${weight}" ${tm ? "" : "disabled"}>
@@ -561,13 +584,13 @@ function renderCycleWeights(records) {
           <strong>${tm ? formatKg(tm) : "-"}</strong>
         </div>
         <div class="tm-edit-row">
-          <input class="tm-input" type="number" min="0" step="5" value="${tm || ""}" data-tm-input="${lift}" aria-label="${koreanMovement(lift)} TM" />
+          <input class="tm-input" type="number" min="0" step="${getPlateStep(lift)}" value="${draftTm ?? (tm || "")}" data-tm-input="${lift}" aria-label="${koreanMovement(lift)} TM" />
           <button class="tm-save-button" type="button" data-tm-save="${lift}">TM 저장</button>
         </div>
         <div class="percent-grid">${percentages}</div>
         <div class="fsl-row">
           <span>FSL</span>
-          <strong>${percent ? getFslText(tm, percent) : "디로드 또는 보조운동"}</strong>
+          <strong>${percent ? getFslText(tm, percent, lift) : "디로드 또는 보조운동"}</strong>
         </div>
         <p>${tmSource}</p>
       </article>
@@ -581,6 +604,9 @@ function renderCycleWeights(records) {
   });
 
   $$("[data-tm-input]").forEach((input) => {
+    input.addEventListener("input", () => {
+      state.tmDrafts[input.dataset.tmInput] = input.value;
+    });
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -604,7 +630,8 @@ function renderCycleWeights(records) {
 
 function saveTmOverride(lift) {
   const input = $(`[data-tm-input="${cssEscape(lift)}"]`);
-  const tm = roundTrainingWeight(toNumber(input.value));
+  const tm = roundTrainingWeight(toNumber(input.value), lift);
+  delete state.tmDrafts[lift];
 
   if (!tm) {
     delete state.tmOverrides[lift];
@@ -643,19 +670,19 @@ function getTodayTopSetPercent(week) {
   return plan.early;
 }
 
-function getFslText(tm, percent) {
+function getFslText(tm, percent, lift) {
   if (!tm) {
     return "-";
   }
 
   if (percent === 85) {
-    return `${formatKg(roundTrainingWeight(tm * 0.7))} · ${FSL_RULES[percent]}`;
+    return `${formatKg(roundTrainingWeight(tm * 0.7, lift))} · ${FSL_RULES[percent]}`;
   }
   if (percent === 90) {
-    return `${formatKg(roundTrainingWeight(tm * 0.65))}-${formatKg(roundTrainingWeight(tm * 0.7))} · ${FSL_RULES[percent]}`;
+    return `${formatKg(roundTrainingWeight(tm * 0.65, lift))}-${formatKg(roundTrainingWeight(tm * 0.7, lift))} · ${FSL_RULES[percent]}`;
   }
   if (percent === 95) {
-    return `${formatKg(roundTrainingWeight(tm * 0.6))}-${formatKg(roundTrainingWeight(tm * 0.65))} · ${FSL_RULES[percent]}`;
+    return `${formatKg(roundTrainingWeight(tm * 0.6, lift))}-${formatKg(roundTrainingWeight(tm * 0.65, lift))} · ${FSL_RULES[percent]}`;
   }
   return "-";
 }
@@ -670,23 +697,6 @@ function loadTmOverrides() {
 
 function saveTmOverrides() {
   localStorage.setItem(TM_STORAGE_KEY, JSON.stringify(state.tmOverrides));
-}
-
-function getPrRecordIds(records) {
-  const bestByLift = {};
-  const ids = new Set();
-
-  [...records]
-    .sort((a, b) => a.sortDate.localeCompare(b.sortDate))
-    .forEach((record) => {
-      const best = bestByLift[record.movement] || 0;
-      if ((record.e1rm || 0) > best) {
-        ids.add(record.id);
-        bestByLift[record.movement] = record.e1rm || 0;
-      }
-    });
-
-  return ids;
 }
 
 function renderStatus() {
@@ -815,7 +825,7 @@ function renderTable(records) {
           const isExact = target && Math.abs(record.weight - target) < 0.05;
           return `
             <tr class="${isExact ? "exact-row" : ""}">
-              <td><span class="record-date">${formatShortDate(record.date)}</span></td>
+              <td><span class="record-date">${escapeHtml(formatShortDate(record.date))}</span></td>
               <td class="record-set">
                 <strong>${formatDisplayWeight(record.weight, getSearchUnit())} x ${record.reps || "-"}</strong>
                 <span>${escapeHtml(record.note || koreanMovement(record.movement))}</span>
@@ -859,10 +869,10 @@ function syncConvert(source) {
 
   if (source === "lb") {
     const raw = lbInput.value.trim();
-    kgInput.value = raw === "" ? "" : String(roundTwo(toNumber(raw) * KG_TO_LB));
+    kgInput.value = raw === "" ? "" : String(roundTwo(toNumber(raw) * LB_IN_KG));
   } else {
     const raw = kgInput.value.trim();
-    lbInput.value = raw === "" ? "" : String(roundTwo(toNumber(raw) / KG_TO_LB));
+    lbInput.value = raw === "" ? "" : String(roundTwo(toNumber(raw) / LB_IN_KG));
   }
 }
 
@@ -875,7 +885,7 @@ function renderConvertPresets() {
       (kg) => `
         <button class="preset-chip" type="button" data-preset-kg="${kg}">
           <strong>${kg}<span>kg</span></strong>
-          <em>${roundOne(kg / KG_TO_LB)} lb</em>
+          <em>${roundOne(kg / LB_IN_KG)} lb</em>
         </button>
       `,
     ).join("");
@@ -886,7 +896,7 @@ function renderConvertPresets() {
       (lb) => `
         <button class="preset-chip" type="button" data-preset-lb="${lb}">
           <strong>${lb}<span>lb</span></strong>
-          <em>${roundOne(lb * KG_TO_LB)} kg</em>
+          <em>${roundOne(lb * LB_IN_KG)} kg</em>
         </button>
       `,
     ).join("");
@@ -907,6 +917,164 @@ function renderConvertPresets() {
   });
 }
 
+function bindPlateCalcEvents() {
+  $("#plateBars").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-plate-bar]");
+    if (!button) {
+      return;
+    }
+    state.plateCalc.bar = button.dataset.plateBar;
+    updatePlateCalc();
+  });
+
+  [$("#plateKgButtons"), $("#plateLbButtons")].forEach((wrap) => {
+    wrap.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-plate-add]");
+      if (!button) {
+        return;
+      }
+      const key = button.dataset.plateAdd;
+      state.plateCalc.plates[key] = (state.plateCalc.plates[key] || 0) + 1;
+      updatePlateCalc();
+    });
+  });
+
+  $("#plateLoaded").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-plate-remove]");
+    if (!button) {
+      return;
+    }
+    const key = button.dataset.plateRemove;
+    const count = (state.plateCalc.plates[key] || 0) - 1;
+    if (count > 0) {
+      state.plateCalc.plates[key] = count;
+    } else {
+      delete state.plateCalc.plates[key];
+    }
+    updatePlateCalc();
+  });
+
+  $("#plateResetButton").addEventListener("click", () => {
+    state.plateCalc.plates = {};
+    updatePlateCalc();
+  });
+
+  $("#plateSearchButton").addEventListener("click", () => {
+    const totalKg = roundOne(getPlateTotalKg());
+    if (!totalKg) {
+      return;
+    }
+    $("#weightSearch").value = totalKg;
+    $("#weightUnit").value = "kg";
+    updateSearchStep();
+    setActiveView("search");
+    render();
+  });
+}
+
+function updatePlateCalc() {
+  savePlateCalc();
+  renderPlateCalc();
+}
+
+function plateKey(value, unit) {
+  return `${value}${unit}`;
+}
+
+function parsePlateKey(key) {
+  const match = String(key).match(/^([\d.]+)(kg|lb)$/);
+  return match ? { value: Number(match[1]), unit: match[2] } : null;
+}
+
+function toKg(value, unit) {
+  return unit === "lb" ? value * LB_IN_KG : value;
+}
+
+function getPlateBar() {
+  return PLATE_BARS.find((bar) => bar.id === state.plateCalc.bar) || PLATE_BARS[0];
+}
+
+function getLoadedPlates() {
+  return Object.entries(state.plateCalc.plates)
+    .map(([key, count]) => ({ key, count, ...parsePlateKey(key) }))
+    .filter((plate) => plate.unit && plate.count > 0)
+    .sort((a, b) => toKg(b.value, b.unit) - toKg(a.value, a.unit));
+}
+
+function getPlateTotalKg() {
+  const bar = getPlateBar();
+  const perSide = getLoadedPlates().reduce((sum, plate) => sum + toKg(plate.value, plate.unit) * plate.count, 0);
+  return toKg(bar.value, bar.unit) + perSide * 2;
+}
+
+function renderPlateCalc() {
+  const bar = getPlateBar();
+  const loaded = getLoadedPlates();
+  const totalKg = getPlateTotalKg();
+
+  $("#plateBars").innerHTML = PLATE_BARS.map(
+    (item) => `
+      <button class="plate-bar-chip ${item.id === bar.id ? "active" : ""}" type="button" data-plate-bar="${item.id}">${item.label}</button>
+    `,
+  ).join("");
+
+  const plateButton = (value, unit) => {
+    const key = plateKey(value, unit);
+    const count = state.plateCalc.plates[key] || 0;
+    return `
+      <button class="plate-chip plate-${unit}" type="button" data-plate-add="${key}">
+        <strong>${value}</strong>
+        <span>${unit}</span>
+        ${count ? `<em>×${count}</em>` : ""}
+      </button>
+    `;
+  };
+  $("#plateKgButtons").innerHTML = KG_PLATES.map((value) => plateButton(value, "kg")).join("");
+  $("#plateLbButtons").innerHTML = LB_PLATES.map((value) => plateButton(value, "lb")).join("");
+
+  $("#plateLoaded").innerHTML = loaded.length
+    ? loaded
+        .map(
+          (plate) => `
+          <button class="plate-loaded-chip plate-${plate.unit}" type="button" data-plate-remove="${plate.key}">
+            ${plate.value}${plate.unit} ×${plate.count}
+          </button>
+        `,
+        )
+        .join("")
+    : `<span class="plate-empty">아직 올린 원판이 없어요</span>`;
+
+  setText("#plateTotalKg", totalKg ? `${roundTwo(totalKg)}kg` : "-");
+  setText("#plateTotalLb", totalKg ? `${roundOne(totalKg / LB_IN_KG)}lb` : "-");
+
+  const kgSide = loaded.filter((p) => p.unit === "kg").reduce((sum, p) => sum + p.value * p.count, 0);
+  const lbSide = loaded.filter((p) => p.unit === "lb").reduce((sum, p) => sum + p.value * p.count, 0);
+  const sideParts = [kgSide ? `${roundTwo(kgSide)}kg` : "", lbSide ? `${roundTwo(lbSide)}lb` : ""].filter(Boolean);
+  setText(
+    "#plateBreakdown",
+    sideParts.length
+      ? `바 ${bar.label} + 한쪽 ${sideParts.join(" + ")} × 2`
+      : `바 ${bar.label} · 원판을 탭하세요 (한쪽 기준)`,
+  );
+  $("#plateSearchButton").disabled = !totalKg;
+}
+
+function loadPlateCalc() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PLATE_STORAGE_KEY) || "{}");
+    return {
+      bar: typeof saved.bar === "string" ? saved.bar : "20kg",
+      plates: saved.plates && typeof saved.plates === "object" ? saved.plates : {},
+    };
+  } catch (error) {
+    return { bar: "20kg", plates: {} };
+  }
+}
+
+function savePlateCalc() {
+  localStorage.setItem(PLATE_STORAGE_KEY, JSON.stringify(state.plateCalc));
+}
+
 function toNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
@@ -924,8 +1092,13 @@ function roundTwo(value) {
   return Math.round(value * 100) / 100;
 }
 
-function roundTrainingWeight(value) {
-  return Math.round(value / 5) * 5;
+function getPlateStep(lift) {
+  return lift === "Bench Press" ? 2.5 : 5;
+}
+
+function roundTrainingWeight(value, lift) {
+  const step = getPlateStep(lift);
+  return Math.round(value / step) * step;
 }
 
 function formatKg(value) {
@@ -933,7 +1106,7 @@ function formatKg(value) {
 }
 
 function formatLb(value) {
-  return value ? `${Math.round(value / 0.45359237)}lb` : "-";
+  return value ? `${Math.round(value / LB_IN_KG)}lb` : "-";
 }
 
 function formatSearchWeight(rawValue, unit, kgValue) {
@@ -947,11 +1120,11 @@ function formatDisplayWeight(kgValue, inputUnit) {
 }
 
 function formatLbExact(value) {
-  return value ? `${roundOne(value / 0.45359237)}lb` : "-";
+  return value ? `${roundOne(value / LB_IN_KG)}lb` : "-";
 }
 
 function nearestLb(value) {
-  return Math.round(value / 0.45359237 / 5) * 5;
+  return Math.round(value / LB_IN_KG / 5) * 5;
 }
 
 function formatNearestLb(value) {
@@ -967,7 +1140,7 @@ function formatDeltaKg(value) {
 }
 
 function lbToKg(value) {
-  return roundOne(value * 0.45359237);
+  return roundOne(value * LB_IN_KG);
 }
 
 function formatShortDate(value) {

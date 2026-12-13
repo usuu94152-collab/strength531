@@ -16,7 +16,7 @@ const server = http.createServer((request, response) => {
   const requestedPath = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
   const target = path.normalize(path.join(root, requestedPath));
 
-  if (!target.startsWith(root)) {
+  if (target !== root && !target.startsWith(root + path.sep)) {
     response.writeHead(403);
     response.end("Forbidden");
     return;

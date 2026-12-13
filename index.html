@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Strength Log</title>
-    <link rel="stylesheet" href="./styles.css?v=20260705-1" />
+    <link rel="stylesheet" href="./styles.css?v=20261213-1" />
   </head>
   <body>
     <header class="app-header">
@@ -141,8 +141,8 @@
         <form id="strengthForm" class="stacked-form">
           <div class="form-row">
             <label>
-              날짜
-              <input id="strengthDate" type="date" required />
+              날짜 <small class="field-hint">비우면 오늘</small>
+              <input id="strengthDate" type="date" />
             </label>
             <label>
               종목
@@ -216,6 +216,38 @@
         <p class="convert-formula">1 kg = 2.20462 lb · 1 lb = 0.453592 kg</p>
 
         <div class="section-header">
+          <h3>원판 계산기 · kg + lb</h3>
+          <button id="plateResetButton" class="link-button" type="button">초기화</button>
+        </div>
+        <div class="plate-calc">
+          <div class="plate-total">
+            <div>
+              <span>총 중량</span>
+              <strong id="plateTotalKg">-</strong>
+            </div>
+            <div class="plate-total-lb">
+              <span>파운드</span>
+              <strong id="plateTotalLb">-</strong>
+            </div>
+          </div>
+          <p id="plateBreakdown" class="plate-breakdown">바를 고르고 원판을 탭하세요 (한쪽 기준)</p>
+
+          <div class="plate-label">바</div>
+          <div id="plateBars" class="plate-bars"></div>
+
+          <div class="plate-label">KG 원판 · 한쪽</div>
+          <div id="plateKgButtons" class="plate-buttons"></div>
+
+          <div class="plate-label">LB 원판 · 한쪽</div>
+          <div id="plateLbButtons" class="plate-buttons"></div>
+
+          <div class="plate-label">올린 원판 · 탭하면 한 장 빼기</div>
+          <div id="plateLoaded" class="plate-loaded"></div>
+
+          <button id="plateSearchButton" class="plate-search-button" type="button">이 중량으로 기록 검색</button>
+        </div>
+
+        <div class="section-header">
           <h3>빠른 값 · KG</h3>
         </div>
         <div id="convertKgPresets" class="convert-presets"></div>
@@ -251,6 +283,6 @@
       </button>
     </nav>
 
-    <script src="./app.js?v=20260910-1"></script>
+    <script src="./app.js?v=20261213-1"></script>
   </body>
 </html>
