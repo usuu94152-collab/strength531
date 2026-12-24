@@ -183,6 +183,55 @@ h3 {
   padding: 0;
 }
 
+.connect-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: none;
+  gap: 8px;
+  margin: 0 calc(22px + var(--safe-right)) 14px calc(22px + var(--safe-left));
+  padding: 16px;
+}
+
+/* 연결 전에는 기록 화면 대신 연결 칸만 보이고, 환산과 원판 계산기는 그대로 쓸 수 있음 */
+.not-connected .connect-card {
+  display: grid;
+}
+
+.not-connected .app-view:not([data-view="convert"]) {
+  display: none !important;
+}
+
+.connect-card p {
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+.connect-row {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-top: 4px;
+}
+
+.connect-row input {
+  font-size: 16px;
+  min-height: 44px;
+}
+
+.connect-row button {
+  background: var(--ink);
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  min-height: 44px;
+  padding: 0 18px;
+}
+
 .notice-stale {
   background: var(--accent-bg);
   border-color: #f1deaa;

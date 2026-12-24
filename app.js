@@ -1,4 +1,3 @@
-const SHEET_ID = "1vJrBXlVso_zSf7xR71I91cK2nswdYe9KoUi0udtDnUo";
 const APPS_SCRIPT_URL =
   "https://script.google.com/macros/s/AKfycbxWgV__IgjjrtbRQ7F-N3-UzsQWHY94ihQ1VcMFB3qcVAGme8AKWlCVjkIh9RYQSmqR/exec";
 const LIFT_SHEETS = ["Squat", "Bench Press", "Deadlift"];
@@ -29,6 +28,7 @@ const PLATE_BARS = [
 ];
 const KG_PLATES = [25, 20, 15, 10, 5, 2.5, 1.25];
 const LB_PLATES = [45, 35, 25, 10, 5, 2.5];
+const KEY_STORAGE_KEY = "strength-log-sheet-key";
 const RECORDS_STORAGE_KEY = "strength-log-saved-records";
 const INSTALL_DISMISSED_KEY = "strength-log-install-dismissed";
 const RESUME_REFRESH_MS = 5 * 60 * 1000;
@@ -49,6 +49,8 @@ const state = {
   // "none": 아직 없음, "saved": 휴대폰에 저장해 둔 기록, "sheet": 방금 시트에서 불러온 기록
   recordsFrom: "none",
   syncFailed: false,
+  sheetKey: "",
+  keyRejected: false,
   autoDate: "",
   tmOverrides: loadTmOverrides(),
   plateCalc: loadPlateCalc(),
@@ -66,6 +68,8 @@ const setText = (selector, value) => {
 };
 
 document.addEventListener("DOMContentLoaded", () => {
+  state.sheetKey = parseKey(readStorage(KEY_STORAGE_KEY));
+  takeKeyFromAddress();
   setDefaultDates();
   bindEvents();
   applyInitialFilters();
@@ -94,6 +98,12 @@ function bindEvents() {
   $("#strengthWeight").addEventListener("input", renderE1rmPreview);
   $("#strengthReps").addEventListener("input", renderE1rmPreview);
   $("#strengthForm").addEventListener("submit", addStrengthRecord);
+  $("#connectForm").addEventListener("submit", connectFromInput);
+  window.addEventListener("hashchange", () => {
+    if (takeKeyFromAddress()) {
+      refreshSheetData();
+    }
+  });
 
   $("#convertKg").addEventListener("input", () => syncConvert("kg"));
   $("#convertLb").addEventListener("input", () => syncConvert("lb"));
@@ -197,17 +207,18 @@ function getLocalDateValue() {
 
 async function refreshSheetData() {
   const seq = ++state.refreshSeq;
+  if (!state.sheetKey) {
+    $("#syncStatus").textContent = "아직 연결되지 않았어요.";
+    renderConnection();
+    return false;
+  }
   $("#syncStatus").textContent = "시트 데이터를 불러오는 중입니다.";
   $("#syncStatus").classList.remove("error-text");
 
   try {
-    const results = await Promise.all(
-      LIFT_SHEETS.map(async (sheetName) => {
-        const rows = await fetchSheetRows(sheetName);
-        return rows
-          .map((row, index) => normalizeSheetRow(row, sheetName, index))
-          .filter(Boolean);
-      }),
+    const { sheets } = await callSheetScript({ action: "read" });
+    const results = LIFT_SHEETS.map((sheetName) =>
+      (sheets?.[sheetName] || []).map((row, index) => normalizeSheetRow(row, sheetName, index)).filter(Boolean),
     );
 
     if (seq !== state.refreshSeq) {
@@ -229,6 +240,7 @@ async function refreshSheetData() {
       ? "인터넷에 연결돼 있지 않아요."
       : `시트 동기화 실패: ${error.message}`;
     $("#syncStatus").classList.add("error-text");
+    renderConnection();
     renderStaleNotice();
     return false;
   }
@@ -251,6 +263,10 @@ function saveRecords() {
 }
 
 function loadSavedRecords() {
+  if (!state.sheetKey) {
+    return;
+  }
+
   try {
     const saved = JSON.parse(localStorage.getItem(RECORDS_STORAGE_KEY) || "null");
     const savedAt = new Date(saved?.savedAt);
@@ -275,7 +291,7 @@ function loadSavedRecords() {
 }
 
 function renderStaleNotice() {
-  const show = state.syncFailed;
+  const show = state.syncFailed && !state.keyRejected;
   $("#staleNotice").hidden = !show;
   if (!show) {
     return;
@@ -469,85 +485,76 @@ function setupServiceWorker() {
     });
 }
 
-function fetchSheetRows(sheetName) {
-  return new Promise((resolve, reject) => {
-    const callbackName = `__strengthLogSheet_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    const script = document.createElement("script");
-    const timeout = window.setTimeout(() => {
-      cleanup();
-      reject(new Error(`${sheetName} 응답 지연`));
-    }, 12000);
+// 연결 키는 주소의 # 뒤에 붙어 오거나 붙여 넣은 값이고, 이 기기에만 저장한다. 공개된 코드에는 키가 없다.
+function takeKeyFromAddress() {
+  const key = parseKey(window.location.hash);
+  if (!key) {
+    return false;
+  }
+  state.sheetKey = key;
+  writeStorage(KEY_STORAGE_KEY, key);
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  return true;
+}
 
-    function cleanup() {
-      window.clearTimeout(timeout);
-      delete window[callbackName];
-      script.remove();
+function parseKey(value) {
+  const text = String(value || "").trim();
+  const match = text.match(/[#&]key=([A-Za-z0-9]{31,})/) || text.match(/^([A-Za-z0-9]{31,})$/);
+  return match ? match[1] : "";
+}
+
+function connectFromInput(event) {
+  event.preventDefault();
+  const key = parseKey($("#connectInput").value);
+  if (!key) {
+    $("#connectMessage").textContent = "연결 링크가 아니에요. 링크를 통째로 붙여 넣어 주세요.";
+    return;
+  }
+  state.sheetKey = key;
+  writeStorage(KEY_STORAGE_KEY, key);
+  $("#connectInput").value = "";
+  refreshSheetData();
+}
+
+function renderConnection() {
+  const connected = Boolean(state.sheetKey) && !state.keyRejected;
+  document.body.classList.toggle("not-connected", !connected);
+  $("#connectMessage").textContent = state.keyRejected
+    ? "연결 링크가 바뀌었어요. 새 링크를 붙여 넣어 주세요."
+    : "기록은 연결된 휴대폰에서만 보고 저장할 수 있어요.";
+}
+
+async function callSheetScript(params) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 25000);
+
+  try {
+    const response = await fetch(APPS_SCRIPT_URL, {
+      method: "POST",
+      body: new URLSearchParams({ ...params, key: state.sheetKey }),
+      signal: controller.signal,
+    });
+    const result = await response.json();
+    if (!result.ok) {
+      state.keyRejected = result.error === "bad key";
+      throw new Error(state.keyRejected ? "연결 링크가 맞지 않아요" : result.error || "알 수 없는 오류");
     }
-
-    window[callbackName] = (response) => {
-      cleanup();
-      if (response.status !== "ok") {
-        reject(new Error(`${sheetName} ${response.status || "조회 실패"}`));
-        return;
-      }
-      resolve(parseGvizTable(response.table));
-    };
-
-    script.onerror = () => {
-      cleanup();
-      reject(new Error(`${sheetName} 스크립트 로드 실패`));
-    };
-    script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json;responseHandler:${callbackName}&sheet=${encodeURIComponent(
-      sheetName,
-    )}`;
-    document.body.appendChild(script);
-  });
-}
-
-function parseGvizTable(table) {
-  const headers = (table?.cols || []).map((column) => column.label);
-  return (table?.rows || [])
-    .map((row) =>
-      headers.reduce((record, header, index) => {
-        record[header] = normalizeGvizCell(row.c?.[index]);
-        return record;
-      }, {}),
-    )
-    .filter((record) => Object.values(record).some((value) => value !== ""));
-}
-
-function normalizeGvizCell(cell) {
-  if (!cell) {
-    return "";
+    state.keyRejected = false;
+    return result;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw Object.assign(new Error("응답이 늦어요"), { isTimeout: true });
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
-  // 표시 형식(cell.f)은 시트 로캘/서식에 따라 "2026. 12. 13", "145.0 kg"처럼 바뀌므로 원본 값을 우선 사용
-  if (typeof cell.v === "string" && cell.v.startsWith("Date(")) {
-    return formatGvizDate(cell.v);
-  }
-  if (cell.v !== null && cell.v !== undefined && cell.v !== "") {
-    return cell.v;
-  }
-  return cell.f ?? "";
-}
-
-function formatGvizDate(value) {
-  const parts = value.match(/\d+/g)?.map(Number);
-  if (!parts || parts.length < 3) {
-    return value;
-  }
-
-  const [year, zeroBasedMonth, day] = parts;
-  return `${year}-${String(zeroBasedMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function normalizeDateValue(value) {
   const raw = String(value || "").trim();
   if (!raw) {
     return "";
-  }
-
-  if (raw.startsWith("Date(")) {
-    return formatGvizDate(raw);
   }
 
   const match = raw.match(/^(\d{4})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{1,2})/);
@@ -585,6 +592,9 @@ function normalizeSheetRow(row, sheetName, index) {
 
 async function addStrengthRecord(event) {
   event.preventDefault();
+  if (!state.sheetKey) {
+    return;
+  }
 
   const form = event.currentTarget;
   const submitButton = form.querySelector("button[type='submit']");
@@ -626,15 +636,21 @@ async function addStrengthRecord(event) {
       $("#syncStatus").textContent = "기록은 보냈지만 시트를 다시 불러오지 못했습니다. 잠시 후 새로고침해 확인해 주세요.";
     }
     if (refreshed && countMatchingRecords(record) <= matchesBefore) {
-      // no-cors 요청은 응답을 읽을 수 없으므로, 시트에 실제로 들어왔는지 다시 불러와 확인
+      // 시트에 실제로 들어왔는지 다시 불러와 한 번 더 확인
       $("#syncStatus").textContent = "시트에서 방금 기록을 찾지 못했습니다. 잠시 후 새로고침해 확인해 주세요.";
       $("#syncStatus").classList.add("error-text");
     }
   } catch (error) {
-    $("#syncStatus").textContent = isOffline()
-      ? "인터넷이 끊겨 저장하지 못했어요. 적은 내용은 그대로 있어요."
-      : `시트 기록 실패: ${error.message}`;
+    if (error.isTimeout) {
+      // 시트에는 이미 들어갔을 수 있어, 같은 기록을 두 번 넣지 않게 먼저 확인하도록 알림
+      $("#syncStatus").textContent = "저장됐는지 확인하지 못했어요. 새로고침해 기록이 있는지 먼저 봐 주세요.";
+    } else {
+      $("#syncStatus").textContent = isOffline()
+        ? "인터넷이 끊겨 저장하지 못했어요. 적은 내용은 그대로 있어요."
+        : `시트 기록 실패: ${error.message}`;
+    }
     $("#syncStatus").classList.add("error-text");
+    renderConnection();
   } finally {
     submitButton.disabled = false;
     submitButton.textContent = "기록 추가";
@@ -653,7 +669,7 @@ function countMatchingRecords(record) {
 
 async function submitStrengthRecord(record) {
   const date = record.date || getLocalDateValue();
-  const body = new URLSearchParams();
+  const params = {};
   const payload = {
     ...record,
     date: toSheetDateValue(date),
@@ -662,15 +678,11 @@ async function submitStrengthRecord(record) {
 
   Object.entries(payload).forEach(([key, value]) => {
     if (value !== undefined && value !== null) {
-      body.append(key, String(value));
+      params[key] = String(value);
     }
   });
 
-  await fetch(APPS_SCRIPT_URL, {
-    method: "POST",
-    mode: "no-cors",
-    body,
-  });
+  await callSheetScript(params);
 }
 
 function toSheetDateValue(value) {
@@ -960,6 +972,7 @@ function saveTmOverrides() {
 }
 
 function renderStatus() {
+  renderConnection();
   renderStaleNotice();
   if (!state.lastSync || state.syncFailed) {
     // 불러오지 못했을 때는 실패 안내를 지우지 않음
