@@ -520,7 +520,7 @@ function renderConnection() {
   const connected = Boolean(state.sheetKey) && !state.keyRejected;
   document.body.classList.toggle("not-connected", !connected);
   $("#connectMessage").textContent = state.keyRejected
-    ? "연결 링크가 바뀌었어요. 새 링크를 붙여 넣어 주세요."
+    ? "연결 링크가 맞지 않아요. 지금 쓰는 링크를 붙여 넣어 주세요."
     : "기록은 연결된 휴대폰에서만 보고 저장할 수 있어요.";
 }
 
