@@ -29,6 +29,10 @@ const PLATE_BARS = [
 ];
 const KG_PLATES = [25, 20, 15, 10, 5, 2.5, 1.25];
 const LB_PLATES = [45, 35, 25, 10, 5, 2.5];
+const RECORDS_STORAGE_KEY = "strength-log-saved-records";
+const INSTALL_DISMISSED_KEY = "strength-log-install-dismissed";
+const RESUME_REFRESH_MS = 5 * 60 * 1000;
+const UPDATE_CHECK_MS = 60 * 60 * 1000;
 const UNDATED_SORT_KEY = "9999-12-31";
 const WAVE_PLAN = {
   1: { early: 85, late: 90 },
@@ -42,6 +46,10 @@ const state = {
   activeView: "search",
   sheetRecords: [],
   lastSync: null,
+  // "none": 아직 없음, "saved": 휴대폰에 저장해 둔 기록, "sheet": 방금 시트에서 불러온 기록
+  recordsFrom: "none",
+  syncFailed: false,
+  autoDate: "",
   tmOverrides: loadTmOverrides(),
   plateCalc: loadPlateCalc(),
   tmDrafts: {},
@@ -64,8 +72,12 @@ document.addEventListener("DOMContentLoaded", () => {
   updateSearchStep();
   renderConvertPresets();
   renderPlateCalc();
+  loadSavedRecords();
   refreshSheetData();
   render();
+  bindAppLifecycle();
+  setupInstallNotice();
+  setupServiceWorker();
 });
 
 function bindEvents() {
@@ -171,7 +183,8 @@ function updateSearchStep() {
 }
 
 function setDefaultDates() {
-  $("#strengthDate").value = getLocalDateValue();
+  state.autoDate = getLocalDateValue();
+  $("#strengthDate").value = state.autoDate;
 }
 
 function getLocalDateValue() {
@@ -202,16 +215,258 @@ async function refreshSheetData() {
     }
     state.sheetRecords = results.flat();
     state.lastSync = new Date();
+    state.recordsFrom = "sheet";
+    state.syncFailed = false;
+    saveRecords();
     render();
     return true;
   } catch (error) {
     if (seq !== state.refreshSeq) {
       return false;
     }
-    $("#syncStatus").textContent = `시트 동기화 실패: ${error.message}`;
+    state.syncFailed = true;
+    $("#syncStatus").textContent = isOffline()
+      ? "인터넷에 연결돼 있지 않아요."
+      : `시트 동기화 실패: ${error.message}`;
     $("#syncStatus").classList.add("error-text");
+    renderStaleNotice();
     return false;
   }
+}
+
+function isOffline() {
+  return navigator.onLine === false;
+}
+
+// 마지막으로 불러온 기록을 휴대폰에 남겨, 인터넷이 끊겨도 볼 수 있게 함
+function saveRecords() {
+  try {
+    localStorage.setItem(
+      RECORDS_STORAGE_KEY,
+      JSON.stringify({ savedAt: state.lastSync.toISOString(), records: state.sheetRecords }),
+    );
+  } catch (error) {
+    // 저장 공간이 없으면 남기지 않고 그대로 씀
+  }
+}
+
+function loadSavedRecords() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(RECORDS_STORAGE_KEY) || "null");
+    const savedAt = new Date(saved?.savedAt);
+    if (!Array.isArray(saved?.records) || !saved.records.length || Number.isNaN(savedAt.getTime())) {
+      return;
+    }
+    // 저장된 값이 깨져 있어도 화면이 멈추지 않게 쓸 수 있는 줄만 고름
+    state.sheetRecords = saved.records.filter(
+      (record) =>
+        record &&
+        LIFT_SHEETS.includes(record.movement) &&
+        typeof record.date === "string" &&
+        typeof record.sortDate === "string" &&
+        Number.isFinite(record.weight) &&
+        Number.isFinite(record.reps),
+    );
+    state.lastSync = savedAt;
+    state.recordsFrom = "saved";
+  } catch (error) {
+    // 읽을 수 없으면 저장된 기록이 없는 것으로 봄
+  }
+}
+
+function renderStaleNotice() {
+  const show = state.syncFailed;
+  $("#staleNotice").hidden = !show;
+  if (!show) {
+    return;
+  }
+
+  const reason = isOffline() ? "인터넷이 끊겨 있어요." : "시트를 불러오지 못했어요.";
+  $("#staleNoticeText").textContent = state.lastSync
+    ? `${reason} ${formatSyncTime(state.lastSync)}에 불러온 기록이라 최근 기록이 빠져 있을 수 있어요.`
+    : `${reason} 원판 계산기와 환산은 지금도 쓸 수 있고, 기록은 연결되면 보여요.`;
+}
+
+function formatSyncTime(date) {
+  return date.toLocaleString("ko-KR", {
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// 홈 화면 앱은 며칠씩 켜져 있을 수 있어, 다시 열 때 날짜와 기록을 새로 맞춤
+function bindAppLifecycle() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") {
+      return;
+    }
+    refreshDefaultDate();
+    const isOld = !state.lastSync || Date.now() - state.lastSync.getTime() > RESUME_REFRESH_MS;
+    if (!isSubmitting() && (state.syncFailed || isOld)) {
+      refreshSheetData();
+    }
+  });
+  window.addEventListener("online", () => {
+    if (!isSubmitting()) {
+      refreshSheetData();
+    }
+  });
+  window.addEventListener("offline", () => {
+    if (state.syncFailed) {
+      renderStaleNotice();
+    }
+  });
+}
+
+function refreshDefaultDate() {
+  const today = getLocalDateValue();
+  if (today === state.autoDate) {
+    return;
+  }
+  // 직접 고른 날짜는 그대로 두고, 자동으로 채운 어제 날짜만 오늘로 바꿈
+  if ($("#strengthDate").value === state.autoDate) {
+    $("#strengthDate").value = today;
+  }
+  state.autoDate = today;
+  render();
+}
+
+function isSubmitting() {
+  return $("#strengthForm button[type='submit']").disabled;
+}
+
+function hasUnsavedEntry() {
+  return ["#strengthWeight", "#strengthReps", "#strengthTm", "#strengthNote"].some(
+    (selector) => $(selector).value.trim() !== "",
+  );
+}
+
+function isInstalledApp() {
+  return window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+}
+
+function setupInstallNotice() {
+  const notice = $("#installNotice");
+  const button = $("#installButton");
+  let installPrompt = null;
+
+  // 이미 앱으로 열었거나, 안내를 닫았거나, 컴퓨터에서 열면 보이지 않음
+  const isTouch = window.matchMedia?.("(pointer: coarse)").matches;
+  if (!isTouch || isInstalledApp() || readStorage(INSTALL_DISMISSED_KEY)) {
+    return;
+  }
+
+  const isIos =
+    /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (isIos) {
+    $("#installNoticeText").textContent = "공유 버튼을 누르고 '홈 화면에 추가'를 고르면 앱처럼 열려요.";
+    notice.hidden = false;
+  }
+
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    installPrompt = event;
+    $("#installNoticeText").textContent = "홈 화면에 넣으면 앱처럼 바로 열려요.";
+    button.hidden = false;
+    notice.hidden = false;
+  });
+  button.addEventListener("click", async () => {
+    if (!installPrompt) {
+      return;
+    }
+    const prompt = installPrompt;
+    installPrompt = null;
+    notice.hidden = true;
+    await prompt.prompt();
+  });
+  window.addEventListener("appinstalled", () => {
+    notice.hidden = true;
+  });
+  $("#installCloseButton").addEventListener("click", () => {
+    notice.hidden = true;
+    writeStorage(INSTALL_DISMISSED_KEY, "1");
+  });
+}
+
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (error) {
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    // 저장이 막힌 브라우저에서는 이번에만 적용됨
+  }
+}
+
+function setupServiceWorker() {
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) {
+    return;
+  }
+
+  let applying = false;
+  let lastCheck = Date.now();
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // 처음 설치될 때는 그대로 두고, 업데이트를 눌렀을 때만 새로 엶
+    if (applying) {
+      applying = false;
+      window.location.reload();
+    }
+  });
+
+  navigator.serviceWorker
+    .register("./sw.js", { updateViaCache: "none" })
+    .then((registration) => {
+      const apply = () => {
+        if (!registration.waiting) {
+          return;
+        }
+        applying = true;
+        registration.waiting.postMessage({ type: "skip-waiting" });
+      };
+      const offer = () => {
+        if (!registration.waiting || !navigator.serviceWorker.controller) {
+          return;
+        }
+        $("#updateNotice").hidden = false;
+      };
+
+      $("#updateButton").addEventListener("click", () => {
+        if (hasUnsavedEntry() && !window.confirm("입력 중인 기록이 지워져요. 지금 업데이트할까요?")) {
+          return;
+        }
+        apply();
+      });
+
+      offer();
+      registration.addEventListener("updatefound", () => {
+        const worker = registration.installing;
+        worker?.addEventListener("statechange", () => {
+          if (worker.state === "installed") {
+            offer();
+          }
+        });
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible" || Date.now() - lastCheck < UPDATE_CHECK_MS) {
+          return;
+        }
+        lastCheck = Date.now();
+        registration.update().catch(() => {});
+      });
+    })
+    .catch(() => {
+      // 오프라인 준비가 안 돼도 페이지는 그대로 동작함
+    });
 }
 
 function fetchSheetRows(sheetName) {
@@ -367,13 +622,18 @@ async function addStrengthRecord(event) {
     $("#syncStatus").textContent = "기록했습니다. 시트를 다시 불러오는 중입니다.";
     await wait(1800);
     const refreshed = await refreshSheetData();
+    if (!refreshed && state.syncFailed) {
+      $("#syncStatus").textContent = "기록은 보냈지만 시트를 다시 불러오지 못했습니다. 잠시 후 새로고침해 확인해 주세요.";
+    }
     if (refreshed && countMatchingRecords(record) <= matchesBefore) {
       // no-cors 요청은 응답을 읽을 수 없으므로, 시트에 실제로 들어왔는지 다시 불러와 확인
       $("#syncStatus").textContent = "시트에서 방금 기록을 찾지 못했습니다. 잠시 후 새로고침해 확인해 주세요.";
       $("#syncStatus").classList.add("error-text");
     }
   } catch (error) {
-    $("#syncStatus").textContent = `시트 기록 실패: ${error.message}`;
+    $("#syncStatus").textContent = isOffline()
+      ? "인터넷이 끊겨 저장하지 못했어요. 적은 내용은 그대로 있어요."
+      : `시트 기록 실패: ${error.message}`;
     $("#syncStatus").classList.add("error-text");
   } finally {
     submitButton.disabled = false;
@@ -700,11 +960,17 @@ function saveTmOverrides() {
 }
 
 function renderStatus() {
-  if (!state.lastSync) {
+  renderStaleNotice();
+  if (!state.lastSync || state.syncFailed) {
+    // 불러오지 못했을 때는 실패 안내를 지우지 않음
     return;
   }
 
   const sheetCount = state.sheetRecords.length;
+  if (state.recordsFrom === "saved") {
+    $("#syncStatus").textContent = `저장해 둔 기록 ${sheetCount}개 · 새로 불러오는 중`;
+    return;
+  }
   $("#syncStatus").textContent = `시트 ${sheetCount}개 · ${state.lastSync.toLocaleTimeString(
     "ko-KR",
     { hour: "2-digit", minute: "2-digit" },

@@ -2,9 +2,27 @@
 <html lang="ko">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Strength Log</title>
-    <link rel="stylesheet" href="./styles.css?v=20261213-1" />
+    <meta name="description" content="5/3/1 스쿼트·벤치·데드리프트 기록과 원판 계산기" />
+    <meta name="theme-color" content="#f6f3ec" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Strength Log" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon-48.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+    <link rel="stylesheet" href="./styles.css?v=20261224-1" />
+    <!-- 글꼴은 나중에 불러와, 인터넷이 느리거나 끊겨도 화면이 먼저 뜨게 함 -->
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800;900&display=swap"
+      crossorigin="anonymous"
+      media="print"
+      onload="this.media='all'"
+    />
   </head>
   <body>
     <header class="app-header">
@@ -17,6 +35,21 @@
         <button id="refreshButton" class="tiny-button" type="button">새로고침</button>
       </div>
     </header>
+
+    <div class="app-notices">
+      <div id="updateNotice" class="app-notice notice-update" role="status" hidden>
+        <p>새 버전이 준비됐어요.</p>
+        <button id="updateButton" type="button">업데이트</button>
+      </div>
+      <div id="staleNotice" class="app-notice notice-stale" role="status" hidden>
+        <p id="staleNoticeText"></p>
+      </div>
+      <div id="installNotice" class="app-notice notice-install" hidden>
+        <p id="installNoticeText"></p>
+        <button id="installButton" type="button" hidden>홈 화면에 넣기</button>
+        <button id="installCloseButton" class="notice-close" type="button" aria-label="안내 닫기">×</button>
+      </div>
+    </div>
 
     <main class="app-shell">
       <section class="records-panel search-panel app-view active" data-view="search">
@@ -283,6 +316,6 @@
       </button>
     </nav>
 
-    <script src="./app.js?v=20261213-1"></script>
+    <script src="./app.js?v=20261224-1"></script>
   </body>
 </html>
